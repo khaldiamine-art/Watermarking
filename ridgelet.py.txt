@@ -1,0 +1,46 @@
+import numpy as np
+import pywt
+from skimage.transform import radon, iradon
+
+def ridgelet_decompose(img, angles, scales, wave='db2'):
+    projections = []
+    for theta in angles:
+        proj = radon(img, [theta], circle=False)[:,0]
+        coeffs = []
+        x = proj.copy()
+        for _ in range(scales):
+            cA, cD = pywt.dwt(x, wave, mode='periodization')
+            coeffs.append((cA, cD))
+            x = cA
+        projections.append(coeffs)
+    return projections
+
+def ridgelet_reconstruct(projections, angles, wave='db2', out_shape=None):
+    rec_projs = []
+    for coeffs in projections:
+        x = coeffs[-1][0]
+        for s in range(len(coeffs)-1, -1, -1):
+            cA = x
+            cD = coeffs[s][1]
+            x = pywt.idwt(cA, cD, wave, mode='periodization')
+        rec_projs.append(x)
+    maxlen = max(len(p) for p in rec_projs)
+    P = np.zeros((maxlen, len(angles)), dtype=np.float64)
+    for k, p in enumerate(rec_projs):
+        if len(p) < maxlen:
+            q = np.zeros(maxlen)
+            q[:len(p)] = p
+            P[:,k] = q
+        else:
+            P[:,k] = p
+    recon = np.zeros(out_shape, dtype=np.float64)
+    count = np.zeros(out_shape, dtype=np.float64)
+    for idx, theta in enumerate(angles):
+        proj = P[:,idx]
+        recon_theta = iradon(np.stack([proj], axis=1), [theta],
+                             circle=False, filter_name='ramp',
+                             output_size=out_shape[0])
+        recon += recon_theta
+        count += (recon_theta != 0).astype(np.float64)
+    count[count == 0] = 1.0
+    return recon / count

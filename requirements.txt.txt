@@ -1,0 +1,3 @@
+numpy
+pywt
+scikit-image

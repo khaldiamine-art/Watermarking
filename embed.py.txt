@@ -1,0 +1,96 @@
+import numpy as np
+import json
+from skimage.io import imread, imsave
+from ridgelet import ridgelet_decompose, ridgelet_reconstruct
+from aco import aco_select
+from quantization import qim_quantize
+from utils import to_uint8, normalize01, block_variance, adaptive_delta, ssim_psnr, bits_from_bytes
+
+from numpy.linalg import qr
+
+def ridgelet_subband_matrices(projections):
+    mats, shapes = [], []
+    for coeffs in projections:
+        for cA, _ in coeffs:
+            x = cA
+            n = int(2**np.ceil(np.log2(len(x))))
+            pad = np.zeros(n)
+            pad[:len(x)] = x
+            m = int(np.sqrt(n))
+            if m*m < n:
+                m += 1
+            flat = np.zeros(m*m)
+            flat[:n] = pad
+            M = flat.reshape(m, m)
+            mats.append(M)
+            shapes.append((len(x), m))
+    return mats, shapes
+
+def subbands_from_matrices(mats, shapes, coeffs_template):
+    out, it = [], iter(zip(mats, shapes))
+    for coeffs in coeffs_template:
+        row = []
+        for _ in coeffs:
+            M, (orig_len, m) = next(it)
+            flat = M.reshape(-1)
+            x = flat[:orig_len]
+            row.append((x, None))
+        out.append(row)
+    return out
+
+def embed(image, bits, angles=[0,30,60,90,120,150], scales=3,
+          wave='db2', select_ratio=0.25, k0=1.0, k1=0.25, seed=0):
+    img = image.astype(np.float64)
+    varmap = block_variance(to_uint8(img), 8)
+    dmap = adaptive_delta(varmap, k0, k1)
+    proj = ridgelet_decompose(img, angles, scales, wave)
+    mats, shapes = ridgelet_subband_matrices(proj)
+    Rs, Qs = [], []
+    for M in mats:
+        Q, R = qr(M)
+        Qs.append(Q)
+        Rs.append(R)
+    all_positions = []
+    for R in Rs:
+        H, W = R.shape
+        num = int(H*W*select_ratio)
+        sel = aco_select(R, max(1,num), seed=seed)
+        all_positions.append(sel)
+    bits_arr = np.array(bits, dtype=np.uint8)
+    bi, Rs_mod, locs = 0, [], []
+    for idx, R in enumerate(Rs):
+        Rm = R.copy()
+        sel = all_positions[idx]
+        for (i,j) in sel:
+            if bi >= len(bits_arr): break
+            delta = k0 + k1
+            Rm[i,j] = qim_quantize(Rm[i,j], delta, int(bits_arr[bi]))
+            locs.append((idx,i,j))
+            bi += 1
+        Rs_mod.append(Rm)
+        if bi >= len(bits_arr): break
+    mats_mod = [Q @ Rm for Q, Rm in zip(Qs, Rs_mod)]
+    proj_mod = subbands_from_matrices(mats_mod, shapes, proj)
+    for a in range(len(proj_mod)):
+        for s in range(scales):
+            proj_mod[a][s] = (proj_mod[a][s][0], proj[a][s][1])
+    rec = ridgelet_reconstruct(proj_mod, angles, wave, image.shape)
+    rec = normalize01(rec) * 255.0
+    rec_u8 = to_uint8(rec)
+    meta = {"angles":angles,"scales":scales,"wave":wave,"select_ratio":select_ratio,
+            "k0":k0,"k1":k1,"locs":locs,"shapes":shapes}
+    return rec_u8, meta
+
+def demo_embed_single(input_path, output_path, payload_text, seed=0):
+    img = imread(input_path, as_gray=True)
+    if img.dtype != np.uint8:
+        img = normalize01(img) * 255.0
+        img = to_uint8(img)
+    payload = payload_text.encode('utf-8')
+    bits = bits_from_bytes(payload)
+    water, meta = embed(img, bits, seed=seed)
+    imsave(output_path, water)
+    with open(output_path + ".meta.json","w") as f:
+        json.dump(meta, f)
+    psnr, ssim = ssim_psnr(img, water)
+    return psnr, ssim, len(bits)

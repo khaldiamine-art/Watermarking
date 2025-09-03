@@ -1,0 +1,13 @@
+import numpy as np
+
+def qim_quantize(c, delta, b):
+    q = np.floor(c/delta)
+    if (q % 2) != b:
+        c = (q + 0.5 + (b - (q % 2))) * delta
+    else:
+        c = (q + 0.5) * delta
+    return c
+
+def qim_decode(c, delta):
+    q = np.floor(c/delta)
+    return int(q % 2)

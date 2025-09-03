@@ -1,0 +1,53 @@
+import numpy as np
+import json
+from skimage.io import imread
+from ridgelet import ridgelet_decompose
+from quantization import qim_decode
+from utils import to_uint8, normalize01, block_variance, adaptive_delta, bytes_from_bits
+from numpy.linalg import qr
+
+def ridgelet_subband_matrices(projections):
+    mats, shapes = [], []
+    for coeffs in projections:
+        for cA, _ in coeffs:
+            x = cA
+            n = int(2**np.ceil(np.log2(len(x))))
+            pad = np.zeros(n)
+            pad[:len(x)] = x
+            m = int(np.sqrt(n))
+            if m*m < n:
+                m += 1
+            flat = np.zeros(m*m)
+            flat[:n] = pad
+            M = flat.reshape(m, m)
+            mats.append(M)
+            shapes.append((len(x), m))
+    return mats, shapes
+
+def extract(image_w, meta, n_bits):
+    angles, scales, wave = meta["angles"], meta["scales"], meta["wave"]
+    varmap = block_variance(to_uint8(image_w), 8)
+    _ = adaptive_delta(varmap, meta["k0"], meta["k1"])
+    proj = ridgelet_decompose(image_w.astype(np.float64), angles, scales, wave)
+    mats, shapes = ridgelet_subband_matrices(proj)
+    Rs = [qr(M)[1] for M in mats]
+    bits = []
+    for (mat_idx,i,j) in meta["locs"]:
+        if len(bits) >= n_bits: break
+        R = Rs[mat_idx]
+        delta = meta["k0"] + meta["k1"]
+        bits.append(qim_decode(R[i,j], delta))
+    return np.array(bits[:n_bits], dtype=np.uint8)
+
+def demo_extract_single(water_path, meta_path, n_bits, out_payload_path):
+    imgw = imread(water_path, as_gray=True)
+    if imgw.dtype != np.uint8:
+        imgw = normalize01(imgw) * 255.0
+        imgw = to_uint8(imgw)
+    with open(meta_path,"r") as f:
+        meta = json.load(f)
+    bits = extract(imgw, meta, n_bits)
+    data = bytes_from_bits(bits)
+    with open(out_payload_path,"wb") as f:
+        f.write(data)
+    return {"meta":meta}, len(data)

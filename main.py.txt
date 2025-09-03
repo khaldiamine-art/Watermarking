@@ -1,0 +1,21 @@
+import argparse, json
+from skimage.io import imread, imsave
+from utils import to_uint8, normalize01, ssim_psnr, bits_from_bytes, bytes_from_bits
+from embed import demo_embed_single
+from extract import demo_extract_single
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--mode", choices=["embed","extract"], required=True)
+    parser.add_argument("--input", required=True)
+    parser.add_argument("--output", required=True)
+    parser.add_argument("--text", default="")
+    parser.add_argument("--meta", default="")
+    parser.add_argument("--seed", type=int, default=0)
+    args = parser.parse_args()
+    if args.mode == "embed":
+        psnr, ssim, nbits = demo_embed_single(args.input, args.output, args.text, seed=args.seed)
+        print(json.dumps({"psnr":psnr,"ssim":ssim,"bits":nbits}))
+    else:
+        hdr, n = demo_extract_single(args.input, args.meta, 200000, args.output)
+        print(json.dumps({"header":hdr,"bytes":n}))
